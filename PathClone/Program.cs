@@ -16,8 +16,11 @@ namespace PathClone
 
         private const string DeletedFolderName = "Eliminados";
 
-        static string? documentsCollectionId;
+        static List<int> documentsCollectionIds = new List<int>();
         static string selectedEnvironment = "DEV";
+
+        static string CurrentIdsText =>
+            documentsCollectionIds.Count == 0 ? "sin configurar" : string.Join(", ", documentsCollectionIds);
 
         static async Task Main(string[] args)
         {
@@ -42,16 +45,16 @@ namespace PathClone
                         AskEnvironment();
                         break;
                     case "4":
-                        await GetFullRootPathExampleAsync();
+                        await RunForEachIdAsync(async id => { await GetFullRootPathExampleAsync(id); return true; });
                         break;
                     case "5":
-                        await GenerateExpedientPathsAsync();
+                        await RunForEachIdAsync(GenerateExpedientPathsAsync);
                         break;
                     case "6":
                         await FindDocumentsCollectionIdAsync();
                         break;
                     case "7":
-                        await CopyDeletedFolderAsync();
+                        await RunForEachIdAsync(CopyDeletedFolderAsync);
                         break;
                     case "8":
                         running = false;
@@ -69,9 +72,8 @@ namespace PathClone
         static void ShowMenu()
         {
             Console.WriteLine("Menú:");
-            string currentId = string.IsNullOrWhiteSpace(documentsCollectionId) ? "sin configurar" : documentsCollectionId!;
-            Console.WriteLine($"  1. Ingresar DocumentsCollectionId (actual: {currentId})");
-            Console.WriteLine("  2. Ver DocumentsCollectionId actual");
+            Console.WriteLine($"  1. Ingresar DocumentsCollectionId(s) (actual: {CurrentIdsText})");
+            Console.WriteLine("  2. Ver DocumentsCollectionId(s) actual(es)");
             Console.WriteLine($"  3. Seleccionar ambiente (actual: {selectedEnvironment})");
             Console.WriteLine("  4. Obtener FullRootPath (prueba Dapper)");
             Console.WriteLine("  5. Generar paths y copiar expediente (PROD → DEV)");
@@ -83,7 +85,7 @@ namespace PathClone
 
         static void AskDocumentsCollectionId()
         {
-            Console.Write("Ingrese DocumentsCollectionId: ");
+            Console.Write("Ingrese DocumentsCollectionId (uno o varios separados por coma o espacio): ");
             string? input = Console.ReadLine()?.Trim();
 
             if (string.IsNullOrWhiteSpace(input))
@@ -92,14 +94,61 @@ namespace PathClone
                 return;
             }
 
-            if (!int.TryParse(input, out _))
+            string[] tokens = input!.Split(new[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var invalid = tokens.Where(t => !int.TryParse(t, out _)).ToList();
+
+            if (invalid.Count > 0)
             {
-                Console.WriteLine("DocumentsCollectionId debe ser un número entero.");
+                Console.WriteLine($"Valores no válidos (deben ser números enteros): {string.Join(", ", invalid)}");
+                Console.WriteLine("No se modificaron los DocumentsCollectionId actuales.");
                 return;
             }
 
-            documentsCollectionId = input;
-            Console.WriteLine($"DocumentsCollectionId guardado: {documentsCollectionId}");
+            var ids = tokens.Select(int.Parse).ToList();
+            var distinctIds = ids.Distinct().ToList();
+
+            if (distinctIds.Count < ids.Count)
+            {
+                Console.WriteLine($"AVISO: Se omitieron {ids.Count - distinctIds.Count} Id(s) duplicado(s).");
+            }
+
+            documentsCollectionIds = distinctIds;
+            Console.WriteLine($"DocumentsCollectionId(s) guardado(s) ({documentsCollectionIds.Count}): {CurrentIdsText}");
+        }
+
+        // Ejecuta la acción para cada Id configurado. Si la acción devuelve false (ej. ESC), se detiene el lote.
+        static async Task RunForEachIdAsync(Func<int, Task<bool>> action)
+        {
+            if (documentsCollectionIds.Count == 0)
+            {
+                Console.WriteLine("Configure primero al menos un DocumentsCollectionId válido (opción 1).");
+                return;
+            }
+
+            int total = documentsCollectionIds.Count;
+            var ids = documentsCollectionIds.ToList();
+
+            for (int i = 0; i < total; i++)
+            {
+                if (total > 1)
+                {
+                    Console.WriteLine();
+                    Console.WriteLine($"########## Expediente {ids[i]} ({i + 1}/{total}) ##########");
+                }
+
+                if (!await action(ids[i]))
+                {
+                    Console.WriteLine();
+                    Console.WriteLine($"Proceso detenido. Expedientes pendientes sin procesar: {total - i - 1}");
+                    return;
+                }
+            }
+
+            if (total > 1)
+            {
+                Console.WriteLine();
+                Console.WriteLine($"=== Lote terminado: {total} expediente(s) procesado(s) ===");
+            }
         }
 
         static async Task FindDocumentsCollectionIdAsync()
@@ -130,7 +179,7 @@ namespace PathClone
             }
 
             // Se limpia el Id anterior para no seguir trabajando con un expediente distinto si esta búsqueda falla.
-            documentsCollectionId = null;
+            documentsCollectionIds = new List<int>();
 
             var repository = new DigitalRecordsRepository(GetConnectionString());
             Console.WriteLine($"Consultando en ambiente {selectedEnvironment}...");
@@ -188,8 +237,8 @@ namespace PathClone
                     selected = matches[index - 1];
                 }
 
-                documentsCollectionId = selected.Id.ToString();
-                Console.WriteLine($"DocumentsCollectionId guardado: {documentsCollectionId}");
+                documentsCollectionIds = new List<int> { selected.Id };
+                Console.WriteLine($"DocumentsCollectionId guardado: {CurrentIdsText}");
             }
             catch (Exception ex)
             {
@@ -231,13 +280,13 @@ namespace PathClone
 
         static void ShowCurrentValue()
         {
-            if (string.IsNullOrWhiteSpace(documentsCollectionId))
+            if (documentsCollectionIds.Count == 0)
             {
                 Console.WriteLine("DocumentsCollectionId no ha sido configurado.");
                 return;
             }
 
-            Console.WriteLine($"DocumentsCollectionId actual: {documentsCollectionId}");
+            Console.WriteLine($"DocumentsCollectionId(s) actual(es) ({documentsCollectionIds.Count}): {CurrentIdsText}");
         }
 
         static void AskEnvironment()
@@ -272,14 +321,8 @@ namespace PathClone
                 : ConnectionStringDev;
         }
 
-        static async Task GetFullRootPathExampleAsync()
+        static async Task GetFullRootPathExampleAsync(int id)
         {
-            if (string.IsNullOrWhiteSpace(documentsCollectionId) || !int.TryParse(documentsCollectionId, out int id))
-            {
-                Console.WriteLine("Configure primero un DocumentsCollectionId válido (opción 1).");
-                return;
-            }
-
             string connectionString = GetConnectionString();
             var repository = new DigitalRecordsRepository(connectionString);
 
@@ -397,39 +440,29 @@ namespace PathClone
             }
         }
 
-        static async Task GenerateExpedientPathsAsync()
+        // Devuelve false si el usuario canceló con ESC (para detener el lote).
+        static async Task<bool> GenerateExpedientPathsAsync(int id)
         {
-            if (string.IsNullOrWhiteSpace(documentsCollectionId) || !int.TryParse(documentsCollectionId, out int id))
-            {
-                Console.WriteLine("Configure primero un DocumentsCollectionId válido (opción 1).");
-                return;
-            }
-
             try
             {
                 var paths = await ResolveExpedientPathsAsync(id);
-                if (paths is null) return;
+                if (paths is null) return true;
 
-                CopyRootFiles(paths.Value.RootPathProd, paths.Value.RootPathDev);
+                return CopyRootFiles(paths.Value.RootPathProd, paths.Value.RootPathDev);
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error: {ex.Message}");
+                return true;
             }
         }
 
-        static async Task CopyDeletedFolderAsync()
+        static async Task<bool> CopyDeletedFolderAsync(int id)
         {
-            if (string.IsNullOrWhiteSpace(documentsCollectionId) || !int.TryParse(documentsCollectionId, out int id))
-            {
-                Console.WriteLine("Configure primero un DocumentsCollectionId válido (opción 1).");
-                return;
-            }
-
             try
             {
                 var paths = await ResolveExpedientPathsAsync(id);
-                if (paths is null) return;
+                if (paths is null) return true;
 
                 string deletedProd = Path.Combine(paths.Value.RootPathProd, DeletedFolderName);
                 string deletedDev = Path.Combine(paths.Value.RootPathDev, DeletedFolderName);
@@ -438,11 +471,12 @@ namespace PathClone
                 Console.WriteLine($"eliminadosProd: {deletedProd}");
                 Console.WriteLine($"eliminadosDev:  {deletedDev}");
 
-                CopyRootFiles(deletedProd, deletedDev);
+                return CopyRootFiles(deletedProd, deletedDev);
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error: {ex.Message}");
+                return true;
             }
         }
 
@@ -509,7 +543,8 @@ namespace PathClone
             }
         }
 
-        static void CopyRootFiles(string sourcePath, string destinationPath)
+        // Devuelve false si el usuario detuvo la copia con ESC.
+        static bool CopyRootFiles(string sourcePath, string destinationPath)
         {
             Console.WriteLine();
             Console.WriteLine("=== Copiando archivos ===");
@@ -517,7 +552,7 @@ namespace PathClone
             if (!Directory.Exists(sourcePath))
             {
                 Console.WriteLine($"La carpeta origen no existe: {sourcePath}");
-                return;
+                return true;
             }
 
             if (!Directory.Exists(destinationPath))
@@ -531,7 +566,7 @@ namespace PathClone
             if (files.Length == 0)
             {
                 Console.WriteLine($"No se encontraron archivos en: {sourcePath}");
-                return;
+                return true;
             }
 
             Console.WriteLine($"Origen:  {sourcePath}");
@@ -577,6 +612,7 @@ namespace PathClone
 
             Console.WriteLine();
             Console.WriteLine($"{(cancelled ? "Copia cancelada" : "Copia finalizada")}. Exitosos: {copied}, Fallidos: {failed}");
+            return !cancelled;
         }
 
         static bool EscapePressed()
